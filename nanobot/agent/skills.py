@@ -6,8 +6,13 @@ import re
 import shutil
 from pathlib import Path
 
-# Default builtin skills directory (relative to this file)
-BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
+import sys
+
+# Default builtin skills directory (relative to this file or sys._MEIPASS when frozen)
+if getattr(sys, "frozen", False):
+    BUILTIN_SKILLS_DIR = Path(sys._MEIPASS) / "nanobot" / "skills"
+else:
+    BUILTIN_SKILLS_DIR = Path(__file__).parent.parent / "skills"
 
 
 class SkillsLoader:

@@ -229,6 +229,7 @@ class WhatsAppChannel(BaseChannel):
                     "message_id": message_id,
                     "timestamp": data.get("timestamp"),
                     "is_group": data.get("isGroup", False),
+                    "sender_name": data.get("pushName", ""),
                 },
             )
 

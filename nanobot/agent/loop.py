@@ -23,7 +23,7 @@ from nanobot.agent.skills import BUILTIN_SKILLS_DIR
 from nanobot.agent.tools.filesystem import EditFileTool, ListDirTool, ReadFileTool, WriteFileTool
 from nanobot.agent.tools.message import MessageTool
 from nanobot.agent.tools.registry import ToolRegistry
-from nanobot.agent.tools.shell import ExecTool
+from nanobot.agent.tools.shell import ExecTool, WindowsControlTool
 from nanobot.agent.tools.spawn import SpawnTool
 from nanobot.agent.tools.web import WebFetchTool, WebSearchTool
 from nanobot.bus.events import InboundMessage, OutboundMessage
@@ -136,14 +136,23 @@ class AgentLoop:
         for cls in (WriteFileTool, EditFileTool, ListDirTool):
             self.tools.register(cls(workspace=self.workspace, allowed_dir=allowed_dir))
         if self.exec_config.enable:
-            self.tools.register(ExecTool(
+            exec_tool = ExecTool(
                 working_dir=str(self.workspace),
                 timeout=self.exec_config.timeout,
                 restrict_to_workspace=self.restrict_to_workspace,
                 path_append=self.exec_config.path_append,
-            ))
+            )
+            self.tools.register(exec_tool)
+            self.tools.register(WindowsControlTool(exec_tool))
         self.tools.register(WebSearchTool(config=self.web_search_config, proxy=self.web_proxy))
         self.tools.register(WebFetchTool(proxy=self.web_proxy))
+        
+        # Register browser automation tools
+        from nanobot.agent.tools.browser import BrowserOpenTool, BrowserInteractTool, BrowserCloseTool
+        self.tools.register(BrowserOpenTool())
+        self.tools.register(BrowserInteractTool())
+        self.tools.register(BrowserCloseTool())
+
         self.tools.register(MessageTool(send_callback=self.bus.publish_outbound))
         self.tools.register(SpawnTool(manager=self.subagents))
         if self.cron_service:
@@ -426,6 +435,38 @@ class AgentLoop:
 
         key = session_key or msg.session_key
         session = self.sessions.get_or_create(key)
+
+        # Auto-generate session title if not already present
+        if not session.metadata.get("title"):
+            if msg.channel == "whatsapp":
+                sender_name = msg.metadata.get("sender_name")
+                if sender_name:
+                    session.metadata["title"] = sender_name
+                else:
+                    session.metadata["title"] = f"WhatsApp: {msg.sender_id}"
+            elif msg.channel == "telegram":
+                first_name = msg.metadata.get("first_name")
+                username = msg.metadata.get("username")
+                if first_name:
+                    session.metadata["title"] = first_name
+                elif username:
+                    session.metadata["title"] = f"@{username}"
+                else:
+                    session.metadata["title"] = f"Telegram: {msg.sender_id}"
+            else:
+                # WebUI/CLI: Generate a clean title from the message content
+                content_for_title = msg.content.strip()
+                if "---" in content_for_title:
+                    parts = content_for_title.split("---")
+                    content_for_title = parts[-1].strip()
+                # Remove markdown inline formatting and image placeholders
+                content_for_title = re.sub(r'\[(image|file):.*?\]', '', content_for_title)
+                content_for_title = " ".join(content_for_title.split())
+                if len(content_for_title) > 35:
+                    session.metadata["title"] = content_for_title[:32] + "..."
+                else:
+                    session.metadata["title"] = content_for_title or "New Chat"
+                self.sessions.save(session)
 
         # Slash commands
         raw = msg.content.strip()

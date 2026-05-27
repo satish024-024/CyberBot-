@@ -23,3 +23,10 @@ botpy.log
 nano.*.save
 .DS_Store
 uv.lock
+
+# Safe push exclusions
+.gemini/
+.playwright-mcp/
+whatsapp_screenshot.png
+whatsapp_snapshot.yml
+whatsapp_snapshot_after_error.yml

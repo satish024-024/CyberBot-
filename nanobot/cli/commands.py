@@ -10,9 +10,25 @@ import sys
 from pathlib import Path
 from typing import Any
 
+class NullWriter:
+    def write(self, text):
+        pass
+    def flush(self):
+        pass
+    def isatty(self):
+        return False
+    @property
+    def encoding(self):
+        return "utf-8"
+
+if sys.stdout is None:
+    sys.stdout = NullWriter()
+if sys.stderr is None:
+    sys.stderr = NullWriter()
+
 # Force UTF-8 encoding for Windows console
 if sys.platform == "win32":
-    if sys.stdout.encoding != "utf-8":
+    if sys.stdout and getattr(sys.stdout, "encoding", None) != "utf-8":
         os.environ["PYTHONIOENCODING"] = "utf-8"
         # Re-open stdout/stderr with UTF-8 encoding
         try:
@@ -42,7 +58,7 @@ app = typer.Typer(
     name="nanobot",
     context_settings={"help_option_names": ["-h", "--help"]},
     help=f"{__logo__} nanobot - Personal AI Assistant",
-    no_args_is_help=True,
+    no_args_is_help=False,
 )
 
 console = Console()
@@ -232,14 +248,16 @@ def version_callback(value: bool):
         raise typer.Exit()
 
 
-@app.callback()
+@app.callback(invoke_without_command=True)
 def main(
+    ctx: typer.Context,
     version: bool = typer.Option(
         None, "--version", "-v", callback=version_callback, is_eager=True
     ),
 ):
     """nanobot - Personal AI Assistant."""
-    pass
+    if ctx.invoked_subcommand is None:
+        ui(host="127.0.0.1", port=8000, workspace=None, config=None, browser=False)
 
 
 # ============================================================================
@@ -489,6 +507,114 @@ def _migrate_cron_store(config: "Config") -> None:
         new_path.parent.mkdir(parents=True, exist_ok=True)
         import shutil
         shutil.move(str(legacy_path), str(new_path))
+
+
+# ============================================================================
+# Web UI / Local App Server
+# ============================================================================
+
+
+@app.command()
+def ui(
+    host: str = typer.Option("127.0.0.1", "--host", "-h", help="API host"),
+    port: int = typer.Option(8000, "--port", "-p", help="API port"),
+    workspace: str | None = typer.Option(None, "--workspace", "-w", help="Workspace directory"),
+    config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
+    browser: bool = typer.Option(False, "--browser", help="Launch in default web browser instead of standalone desktop window"),
+):
+    """Start the local nanobot web UI and API bridge."""
+    import asyncio
+    import uvicorn
+    import webbrowser
+    import threading
+    import time
+    from nanobot.cli.api import create_app
+    from nanobot.cron.service import CronService
+    from nanobot.session.manager import SessionManager
+
+    config = _load_runtime_config(config, workspace)
+    sync_workspace_templates(config.workspace_path)
+
+    provider = _make_provider(config)
+    session_manager = SessionManager(config.workspace_path)
+
+    if is_default_workspace(config.workspace_path):
+        _migrate_cron_store(config)
+
+    cron_store_path = config.workspace_path / "cron" / "jobs.json"
+    cron = CronService(cron_store_path)
+
+    from nanobot.cli.api import GatewayManager
+    gateway_manager = GatewayManager(config, provider, session_manager, cron)
+    api_app = create_app(config, provider, session_manager, cron, gateway_manager)
+
+    # We will serve static files if they are built under webui/dist
+    if getattr(sys, "frozen", False):
+        dist_path = Path(sys._MEIPASS) / "webui" / "dist"
+    else:
+        dist_path = Path(__file__).parent.parent.parent / "webui" / "dist"
+    if dist_path.exists():
+        from fastapi.staticfiles import StaticFiles
+        api_app.mount("/", StaticFiles(directory=str(dist_path), html=True), name="static")
+
+    console.print(f"{__logo__} [green]Launching nanobot Local Web UI on http://{host}:{port}...[/green]")
+
+    config_uv = uvicorn.Config(
+        api_app,
+        host=host,
+        port=port,
+        log_level="warning"
+    )
+    server = uvicorn.Server(config_uv)
+
+    if browser:
+        async def open_browser():
+            await asyncio.sleep(1.0)
+            webbrowser.open(f"http://{host if host != '0.0.0.0' else '127.0.0.1'}:{port}")
+
+        async def run_server():
+            loop = asyncio.get_running_loop()
+            loop.create_task(open_browser())
+            await server.serve()
+
+        try:
+            asyncio.run(run_server())
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Web UI server stopped.[/yellow]")
+    else:
+        import webview
+
+        def start_server():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(server.serve())
+
+        server_thread = threading.Thread(target=start_server, daemon=True)
+        server_thread.start()
+
+        # Let the server start up for a brief moment
+        time.sleep(0.5)
+
+        console.print(f"[green]✓[/green] Standalone desktop window starting...")
+        try:
+            webview.create_window(
+                "nanobot",
+                f"http://127.0.0.1:{port}",
+                width=1200,
+                height=800,
+                min_size=(800, 600),
+                background_color='#0f172a'
+            )
+            webview.start()
+        except Exception as e:
+            console.print(f"[yellow]Warning: Standalone window failed to start ({e}). Falling back to browser mode...[/yellow]")
+            webbrowser.open(f"http://{host if host != '0.0.0.0' else '127.0.0.1'}:{port}")
+            # Keep main thread alive
+            try:
+                while server_thread.is_alive():
+                    time.sleep(1.0)
+            except KeyboardInterrupt:
+                console.print("\n[yellow]Web UI server stopped.[/yellow]")
 
 
 # ============================================================================
@@ -983,8 +1109,12 @@ def _get_bridge_dir() -> Path:
         raise typer.Exit(1)
 
     # Find source bridge: first check package data, then source dir
-    pkg_bridge = Path(__file__).parent.parent / "bridge"  # nanobot/bridge (installed)
-    src_bridge = Path(__file__).parent.parent.parent / "bridge"  # repo root/bridge (dev)
+    if getattr(sys, "frozen", False):
+        pkg_bridge = Path(sys._MEIPASS) / "bridge"
+        src_bridge = Path(sys._MEIPASS) / "bridge"
+    else:
+        pkg_bridge = Path(__file__).parent.parent / "bridge"  # nanobot/bridge (installed)
+        src_bridge = Path(__file__).parent.parent.parent / "bridge"  # repo root/bridge (dev)
 
     source = None
     if (pkg_bridge / "package.json").exists():

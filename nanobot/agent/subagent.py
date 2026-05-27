@@ -4,7 +4,10 @@ import asyncio
 import json
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from nanobot.config.schema import WebSearchConfig
 
 from loguru import logger
 
@@ -108,6 +111,12 @@ class SubagentManager:
             ))
             tools.register(WebSearchTool(config=self.web_search_config, proxy=self.web_proxy))
             tools.register(WebFetchTool(proxy=self.web_proxy))
+            
+            # Register browser automation tools
+            from nanobot.agent.tools.browser import BrowserOpenTool, BrowserInteractTool, BrowserCloseTool
+            tools.register(BrowserOpenTool())
+            tools.register(BrowserInteractTool())
+            tools.register(BrowserCloseTool())
             
             system_prompt = self._build_subagent_prompt()
             messages: list[dict[str, Any]] = [

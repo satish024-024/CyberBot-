@@ -256,10 +256,43 @@ class SessionManager:
                         data = json.loads(first_line)
                         if data.get("_type") == "metadata":
                             key = data.get("key") or path.stem.replace("_", ":", 1)
+                            metadata = data.get("metadata", {})
+                            
+                            # Auto-backfill title for old files if not present
+                            if not metadata.get("title"):
+                                user_msg = None
+                                try:
+                                    # Scan file lines to find the first user message content
+                                    with open(path, encoding="utf-8") as f2:
+                                        for line2 in f2:
+                                            l_data = json.loads(line2.strip())
+                                            if l_data.get("role") == "user":
+                                                user_msg = l_data.get("content", "")
+                                                break
+                                except Exception:
+                                    pass
+                                if user_msg:
+                                    import re
+                                    user_msg = user_msg.strip()
+                                    if "---" in user_msg:
+                                        user_msg = user_msg.split("---")[-1].strip()
+                                    user_msg = re.sub(r'\[(image|file):.*?\]', '', user_msg)
+                                    user_msg = " ".join(user_msg.split())
+                                    title = user_msg[:32] + "..." if len(user_msg) > 35 else (user_msg or "New Chat")
+                                    
+                                    # Cache update & save back to file
+                                    session = self.get_or_create(key)
+                                    session.metadata["title"] = title
+                                    self.save(session)
+                                    metadata["title"] = title
+                                else:
+                                    metadata["title"] = "New Chat"
+
                             sessions.append({
                                 "key": key,
                                 "created_at": data.get("created_at"),
                                 "updated_at": data.get("updated_at"),
+                                "metadata": metadata,
                                 "path": str(path)
                             })
             except Exception:

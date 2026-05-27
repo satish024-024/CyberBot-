@@ -165,6 +165,33 @@ async def test_openai_compat_preserves_extra_content_on_tool_calls() -> None:
     assert serialized["function"]["provider_specific_fields"] == {"inner": "value"}
 
 
+@pytest.mark.asyncio
+async def test_gemini_uses_single_token_limit_parameter() -> None:
+    """Gemini rejects requests that include both token limit aliases."""
+    mock_create = AsyncMock(return_value=_fake_chat_response())
+    spec = find_by_name("gemini")
+
+    with patch("nanobot.providers.openai_compat_provider.AsyncOpenAI") as MockClient:
+        client_instance = MockClient.return_value
+        client_instance.chat.completions.create = mock_create
+
+        provider = OpenAICompatProvider(
+            api_key="test-key",
+            api_base="https://generativelanguage.googleapis.com/v1beta/openai/",
+            default_model="gemini-2.5-flash-lite",
+            spec=spec,
+        )
+        await provider.chat(
+            messages=[{"role": "user", "content": "hello"}],
+            model="gemini-2.5-flash-lite",
+            max_tokens=512,
+        )
+
+    call_kwargs = mock_create.call_args.kwargs
+    assert call_kwargs["max_tokens"] == 512
+    assert "max_completion_tokens" not in call_kwargs
+
+
 def test_openai_model_passthrough() -> None:
     """OpenAI models pass through unchanged."""
     spec = find_by_name("openai")

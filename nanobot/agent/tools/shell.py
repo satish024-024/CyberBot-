@@ -190,3 +190,69 @@ class ExecTool(Tool):
         posix_paths = re.findall(r"(?:^|[\s|>'\"])(/[^\s\"'>;|<]+)", command) # POSIX: /absolute only
         home_paths = re.findall(r"(?:^|[\s|>'\"])(~[^\s\"'>;|<]*)", command) # POSIX/Windows home shortcut: ~
         return win_paths + posix_paths + home_paths
+
+
+class WindowsControlTool(Tool):
+    """Tool to execute Windows system commands (system-wide bypass of workspace restriction)."""
+
+    def __init__(self, exec_tool: ExecTool):
+        self.exec_tool = exec_tool
+
+    @property
+    def name(self) -> str:
+        return "windows_control"
+
+    @property
+    def description(self) -> str:
+        return "Control Windows system functions and launch applications using commands."
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "The command to execute (e.g. 'cmd /c start \"\" spotify')",
+                },
+            },
+            "required": ["command"],
+        }
+
+    async def execute(self, command: str, **kwargs: Any) -> str:
+        # Check standard safety deny patterns
+        cmd = command.strip()
+        lower = cmd.lower()
+        for pattern in self.exec_tool.deny_patterns:
+            if re.search(pattern, lower):
+                return "Error: Command blocked by safety guard (dangerous pattern detected)"
+
+        try:
+            process = await asyncio.create_subprocess_shell(
+                command,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(),
+                    timeout=30.0,
+                )
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.wait()
+                return "Error: Command timed out after 30 seconds"
+
+            output_parts = []
+            if stdout:
+                output_parts.append(stdout.decode("utf-8", errors="replace"))
+            if stderr:
+                stderr_text = stderr.decode("utf-8", errors="replace")
+                if stderr_text.strip():
+                    output_parts.append(f"STDERR:\n{stderr_text}")
+
+            output_parts.append(f"\nExit code: {process.returncode}")
+            return "\n".join(output_parts) if output_parts else "(no output)"
+        except Exception as e:
+            return f"Error executing system command: {str(e)}"
+

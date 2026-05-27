@@ -226,11 +226,14 @@ class OpenAICompatProvider(LLMProvider):
         if spec and spec.strip_model_prefix:
             model_name = model_name.split("/")[-1]
 
+        token_limit_key = "max_tokens"
+        if spec and spec.name == "openai":
+            token_limit_key = "max_completion_tokens"
+
         kwargs: dict[str, Any] = {
             "model": model_name,
             "messages": self._sanitize_messages(self._sanitize_empty_content(messages)),
-            "max_tokens": max(1, max_tokens),
-            "max_completion_tokens": max(1, max_tokens),
+            token_limit_key: max(1, max_tokens),
             "temperature": temperature,
         }
 
